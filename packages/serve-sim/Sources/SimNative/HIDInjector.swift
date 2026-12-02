@@ -532,6 +532,10 @@ actor HIDInjector {
 
     // MARK: - Keyboard events
 
+    func focusDeviceHub() async throws {
+        try await deviceHubKeyboardBridge?.focus()
+    }
+
     /// Inject a USB HID keyboard key event (Usage Page 0x07).
     /// - Parameters:
     ///   - type: "down" or "up"

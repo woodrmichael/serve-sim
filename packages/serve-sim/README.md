@@ -38,6 +38,8 @@ Requires macOS with Xcode command line tools (`xcrun simctl`) and a [maintained 
 
 > **Xcode 27 keyboard input:** Device Hub must be running with the target simulator window visible and frontmost. macOS may also require the app that launched `serve-sim` (for example Terminal) to be enabled in **System Settings → Privacy & Security → Accessibility**. Xcode 26 and older keep using the legacy simulator HID path. Set `SERVE_SIM_DISABLE_DEVICE_HUB_KEYBOARD=1` to opt out of the Xcode 27 bridge.
 
+Set `SERVE_SIM_FOLLOW_DEVICE_HUB_KEYBOARD=1` on the preview server to have an explicit device click in the loopback preview select that booted simulator and enable keyboard capture in the existing Device Hub management window. This requires Xcode 27, an unlocked Mac desktop, the same Accessibility permission as the keyboard bridge, and a unique name for each booted simulator.
+
 ## iPhone Duo
 
 With Xcode 27.1 and the iOS 27.1 runtime, the preview exposes **Closed**,

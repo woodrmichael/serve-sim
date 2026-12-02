@@ -1644,6 +1644,7 @@ export function simMiddleware(options?: SimMiddlewareOptions): SimMiddleware {
   // local process that was handed it out of band (the CLI's token file) has it.
   const execToken = options?.execToken ?? randomBytes(32).toString("base64url");
   const allowExec = options?.allowExec === true;
+  const followDeviceHubKeyboard = process.env.SERVE_SIM_FOLLOW_DEVICE_HUB_KEYBOARD === "1";
   const authToken = resolveAuthToken(options?.authToken);
   const serveDiagnostics = createDiagnosticsHandler(options?.diagnostics);
   const serveSimBin = options?.serveSimBin ?? resolveServeSimBin();
@@ -1752,6 +1753,16 @@ export function simMiddleware(options?: SimMiddlewareOptions): SimMiddleware {
     // has not opened one yet — otherwise the first toolbar Home falls back
     // to `simctl launch springboard`. If the press fails or times out,
     // host-rpc still falls back to simctl.
+    focusDeviceHub: followDeviceHubKeyboard
+      ? async (udid) => {
+          // The native bridge can verify the focused window's title, but
+          // Device Hub does not expose its simulator UDID through AX.
+          if (!(await simulatorName(udid))) {
+            throw new Error("Device Hub keyboard focus requires a unique name for the booted simulator");
+          }
+          await getDeviceSession(udid).focusDeviceHub();
+        }
+      : undefined,
     pressHome: async (udid, signal) => {
       return getDeviceSession(udid).pressHome(signal);
     },
@@ -1927,36 +1938,29 @@ export function simMiddleware(options?: SimMiddlewareOptions): SimMiddleware {
       const state = selectServeSimState(states, selectedDevice);
       let html = loadHtml();
 
-      if (!state) {
-        // Empty state: inject a minimal config with just the basePath (and
-        // whether host-shell UI features are enabled). Never the exec token.
-        const minimal = JSON.stringify({
-          basePath: base,
-          ...(allowExec && trustedLoopback ? { allowExec: true } : {}),
-          ...(options?.initialState ? { initialState: options.initialState } : {}),
-        });
-        html = html.replace(
-          "<!--__SIM_PREVIEW_CONFIG__-->",
-          `<script>window.__SIM_PREVIEW__=${minimal}</script>`,
-        );
-      }
-
-      if (state) {
-        const remoteState = rewriteStateForRequestHost(state, hostForRequest(req), base, httpProtocolForRequest(req), proxyHelpers);
-        // Only a trusted loopback page gets the local binary path it uses for
-        // exec'd commands. The exec token is never part of any page config.
-        const config = JSON.stringify(previewConfigForState(
-          remoteState,
-          base,
-          trustedLoopback ? serveSimBin : "",
-          allowExec && trustedLoopback,
-          options?.codec,
-          proxyHelpers,
-          options?.initialState,
-        ));
-        const configScript = `<script>window.__SIM_PREVIEW__=${config}</script>`;
-        html = html.replace("<!--__SIM_PREVIEW_CONFIG__-->", configScript);
-      }
+      const config = state
+        ? previewConfigForState(
+            rewriteStateForRequestHost(state, hostForRequest(req), base, httpProtocolForRequest(req), proxyHelpers),
+            base,
+            trustedLoopback ? serveSimBin : "",
+            allowExec && trustedLoopback,
+            options?.codec,
+            proxyHelpers,
+            options?.initialState,
+          )
+        : {
+            basePath: base,
+            ...(allowExec && trustedLoopback ? { allowExec: true } : {}),
+            ...(options?.initialState ? { initialState: options.initialState } : {}),
+          };
+      const pageConfig = JSON.stringify({
+        ...config,
+        ...(followDeviceHubKeyboard && trustedLoopback ? { followDeviceHubKeyboard: true } : {}),
+      });
+      html = html.replace(
+        "<!--__SIM_PREVIEW_CONFIG__-->",
+        `<script>window.__SIM_PREVIEW__=${pageConfig}</script>`,
+      );
 
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",

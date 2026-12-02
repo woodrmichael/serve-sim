@@ -22,6 +22,20 @@ import SimNativeSupport
 final class DeviceHubKeyboardBridge {
     private static let bundleIdentifier = "com.apple.dt.Devices"
     private static let minimumXcodeMajorVersion = 27
+    private static let followsBrowserSelection = ProcessInfo.processInfo.environment["SERVE_SIM_FOLLOW_DEVICE_HUB_KEYBOARD"] == "1"
+
+    private enum FocusError: Error, CustomStringConvertible {
+        case accessibility, couldNotOpen, notFocused, captureUnavailable
+
+        var description: String {
+            switch self {
+            case .accessibility: "Grant macOS Accessibility permission to the process running serve-sim."
+            case .couldNotOpen: "Device Hub could not open its device selection."
+            case .notFocused: "Device Hub did not focus a unique window for this simulator."
+            case .captureUnavailable: "Device Hub did not enable keyboard capture for this simulator."
+            }
+        }
+    }
 
     private struct ActiveTarget {
         let processIdentifier: pid_t
@@ -84,6 +98,40 @@ final class DeviceHubKeyboardBridge {
         )
     }
 
+    /// Select the device in the management window. The device/open URL instead
+    /// opens a compact window that can duplicate the keyboard routing target.
+    func focus() async throws {
+        guard CGPreflightPostEventAccess() else { throw FocusError.accessibility }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", expectedBundleURL.path, "devices:///manage/select?id=\(deviceUDID)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        var pressedCapture = false
+        var windowWasFocused = false
+        repeat {
+            if !process.isRunning {
+                guard process.terminationStatus == 0 else { throw FocusError.couldNotOpen }
+                if let target = resolveTarget(reportFailure: false) {
+                    windowWasFocused = true
+                    if let control = keyboardCaptureControl(in: target.processIdentifier),
+                       let enabled: Bool = Self.accessibilityValue(kAXValueAttribute, from: control) {
+                        if enabled { return }
+                        if !pressedCapture {
+                            pressedCapture = AXUIElementPerformAction(control, kAXPressAction as CFString) == .success
+                        }
+                    }
+                }
+            }
+            try await clock.sleep(for: .milliseconds(40))
+        } while clock.now < deadline
+        throw windowWasFocused ? FocusError.captureUnavailable : FocusError.notFocused
+    }
+
     /// Returns true only when this event was posted through the guarded Device
     /// Hub route. False lets HIDInjector use Indigo for backward compatibility
     /// and for usages Device Hub cannot safely route.
@@ -110,6 +158,10 @@ final class DeviceHubKeyboardBridge {
                 guard isExpectedDeviceHubRunning(processIdentifier: activeTarget.processIdentifier) else {
                     resetSequence()
                     return unavailable("Device Hub exited during a key sequence")
+                }
+                if Self.followsBrowserSelection, resolveTarget() == nil {
+                    // Focus may have moved to a different simulator mid-chord.
+                    return false
                 }
                 target = activeTarget
             } else {
@@ -151,13 +203,13 @@ final class DeviceHubKeyboardBridge {
         return true
     }
 
-    private func resolveTarget() -> ActiveTarget? {
+    private func resolveTarget(reportFailure: Bool = true) -> ActiveTarget? {
         let applications = runningDeviceHubs()
         guard applications.count == 1, let application = applications.first else {
             let reason = applications.isEmpty
                 ? "Device Hub from the selected Xcode is not running"
                 : "multiple matching Device Hub processes are running"
-            _ = unavailable(reason)
+            if reportFailure { _ = unavailable(reason) }
             return nil
         }
 
@@ -171,7 +223,7 @@ final class DeviceHubKeyboardBridge {
         case .success:
             return ActiveTarget(processIdentifier: processIdentifier)
         case .failure(let failure):
-            _ = unavailable(failure.description)
+            if reportFailure { _ = unavailable(failure.description) }
             return nil
         }
     }
@@ -227,6 +279,33 @@ final class DeviceHubKeyboardBridge {
             ))
         }
         return snapshot
+    }
+
+    /// Device Hub resets capture when the management window selects another
+    /// simulator. Read the toggle before pressing so reselecting an already
+    /// focused device never disables its capture.
+    private func keyboardCaptureControl(in processIdentifier: pid_t) -> AXUIElement? {
+        let application = AXUIElementCreateApplication(processIdentifier)
+        guard
+            let window: AXUIElement = Self.accessibilityValue(kAXFocusedWindowAttribute, from: application),
+            Self.accessibilityValue(kAXTitleAttribute, from: window) == targetWindowTitle,
+            let children: [AXUIElement] = Self.accessibilityValue(kAXChildrenAttribute, from: window),
+            let toolbar = children.first(where: { Self.accessibilityValue(kAXRoleAttribute, from: $0) == kAXToolbarRole })
+        else { return nil }
+        return Self.findKeyboardCapture(in: toolbar, depth: 4)
+    }
+
+    private static func findKeyboardCapture(in element: AXUIElement, depth: Int) -> AXUIElement? {
+        if accessibilityValue(kAXDescriptionAttribute, from: element) == "Capture Keyboard" {
+            return element
+        }
+        guard depth > 0,
+              let children: [AXUIElement] = accessibilityValue(kAXChildrenAttribute, from: element)
+        else { return nil }
+        for child in children {
+            if let capture = findKeyboardCapture(in: child, depth: depth - 1) { return capture }
+        }
+        return nil
     }
 
     private static func isVisibleStandardWindow(_ window: AXUIElement) -> Bool? {

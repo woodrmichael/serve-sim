@@ -31,6 +31,7 @@ interface SimHIDHandle {
   button(button: string): Promise<boolean | void>;
   buttonHid(page: number, usage: number, phase: ButtonPhase): Promise<boolean | void>;
   key(type: KeyType, usage: number): Promise<void>;
+  focusDeviceHub?(): Promise<void>;
   scroll(dx: number, dy: number, anchorX: number, anchorY: number, w: number, hh: number): Promise<void>;
   digitalCrown(delta: number): Promise<void>;
   orientation(orientation: number): Promise<boolean>;
@@ -458,6 +459,11 @@ export class NativeHid {
 
   private async delivered(op: string, fn: () => PromiseLike<boolean | void>): Promise<boolean> {
     return (await this.guard<boolean | void>(op, fn, false)) !== false;
+  }
+
+  async focusDeviceHub(): Promise<void> {
+    if (!this.handle.focusDeviceHub) throw new Error("Device Hub focus requires a rebuilt native addon");
+    await this.handle.focusDeviceHub();
   }
 
   key(type: KeyType, usage: number): Promise<boolean> {

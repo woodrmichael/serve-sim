@@ -198,14 +198,34 @@ function App() {
     selectedUdid && gridDevices?.find((d) => d.device === selectedUdid)?.helper
   );
 
+  const [followDeviceHubKeyboard] = useState(() => window.__SIM_PREVIEW__?.followDeviceHubKeyboard === true);
+  const [keyboardHandoff, setKeyboardHandoff] = useState<"idle" | "pending" | "blocked">("idle");
+  const focusRequest = useRef(0);
   const selectDevice = useCallback((udid: string) => {
     setSelectedUdid(udid);
+    const request = ++focusRequest.current;
+    if (followDeviceHubKeyboard && gridDevices?.some((device) => device.device === udid && device.state === "Booted")) {
+      setKeyboardHandoff("pending");
+      void hostAction("focusDeviceHub", { udid }, { signal: AbortSignal.timeout(8_000) })
+        .then((result) => {
+          if (result.exitCode !== 0) throw new Error(result.stderr);
+          if (result.ok === false) throw new Error("Another preview selected a different simulator.");
+          if (request === focusRequest.current) setKeyboardHandoff("idle");
+        })
+        .catch((error: Error) => {
+          if (request !== focusRequest.current) return;
+          setKeyboardHandoff("blocked");
+          toast.error(`Could not focus the simulator keyboard: ${error.message}`);
+        });
+    } else {
+      setKeyboardHandoff("idle");
+    }
     try {
       const u = new URL(window.location.href);
       u.searchParams.set("device", udid);
       window.history.replaceState(null, "", u.toString());
     } catch {}
-  }, []);
+  }, [followDeviceHubKeyboard, gridDevices]);
 
   const waitForHelper = useCallback(
     async (udid: string, timeoutMs = 20_000): Promise<boolean> => {
@@ -360,13 +380,14 @@ function App() {
   // has arrived, otherwise a placeholder (connecting / boot-and-start).
   const effectiveUdid = selectedUdid ?? config?.device ?? null;
   const selectedDevice = gridDevices?.find((d) => d.device === effectiveUdid) ?? null;
-  const isStreaming = !!config && config.device === effectiveUdid;
+  const isStreaming = !!config && config.device === effectiveUdid && keyboardHandoff !== "pending";
 
   let mainView: ReactNode;
   if (isStreaming && config) {
     mainView = (
       <AppWithConfig
         config={config}
+        keyboardBlocked={keyboardHandoff === "blocked"}
         deviceName={selectedDevice?.name ?? null}
         deviceRuntime={selectedDevice?.runtime ?? null}
         chrome={selectedDevice?.chrome ?? null}
@@ -400,8 +421,8 @@ function App() {
             runtime={selectedDevice.runtime}
             chrome={selectedDevice.chrome ?? null}
             placeholderAsset={selectedDevice.placeholderAsset ?? null}
-            busy={!!selectedDevice.helper || !!starting[selectedDevice.device]}
-            busyLabel={selectedDevice.helper ? "Connecting…" : "Starting…"}
+            busy={keyboardHandoff === "pending" || !!selectedDevice.helper || !!starting[selectedDevice.device]}
+            busyLabel={keyboardHandoff === "pending" ? "Focusing keyboard…" : selectedDevice.helper ? "Connecting…" : "Starting…"}
             error={actionErrors[selectedDevice.device] ?? null}
             onStart={() => startDevice(selectedDevice.device)}
           />
@@ -455,6 +476,7 @@ function App() {
 
 interface AppWithConfigProps {
   config: PreviewConfig;
+  keyboardBlocked: boolean;
   deviceName: string | null;
   deviceRuntime: string | null;
   chrome: DeviceKitChromeDescriptor | null;
@@ -475,6 +497,7 @@ interface AppWithConfigProps {
 
 function AppWithConfig({
   config,
+  keyboardBlocked,
   deviceName,
   deviceRuntime,
   chrome,
@@ -748,13 +771,14 @@ function AppWithConfig({
   }, [config.wsUrl]);
 
   const sendWs = useCallback((tag: number, payload: object) => {
+    if (keyboardBlocked && tag === 0x06) return;
     pendingWsMessagesRef.current = sendOrQueueWsMessage(
       wsRef.current,
       pendingWsMessagesRef.current,
       tag,
       payload,
     );
-  }, []);
+  }, [keyboardBlocked]);
 
   const onStreamTouch = useCallback((data: any) => sendWs(0x03, data), [sendWs]);
   const onStreamMultiTouch = useCallback((data: any) => sendWs(0x05, data), [sendWs]);

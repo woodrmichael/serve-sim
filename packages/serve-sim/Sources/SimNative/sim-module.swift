@@ -64,6 +64,11 @@ private func u32(_ v: Int) -> UInt32 {
         return await injector.sendButtonHID(page: u32(page), usage: u32(usage), phase: phase)
     }
 
+    @NodeMethod func focusDeviceHub() async throws {
+        try await setupTask.value
+        try await injector.focusDeviceHub()
+    }
+
     @NodeMethod func key(_ type: String, _ usage: Int) async throws {
         try await setupTask.value
         await injector.sendKey(type: type, usage: u32(usage))

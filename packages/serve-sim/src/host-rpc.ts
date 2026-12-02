@@ -59,6 +59,8 @@ export interface HostRpcOptions {
   pressHome?: (udid: string, signal?: AbortSignal) => Promise<boolean>;
   /** Bound on `pressHome`. Default `DEFAULT_PRESS_HOME_TIMEOUT_MS`. */
   pressHomeTimeoutMs?: number;
+  /** Opt-in handoff to Device Hub for explicit browser device selections. */
+  focusDeviceHub?: (udid: string) => Promise<void>;
 }
 
 /** Cap on the native Home path so a stuck launch cannot hang the toolbar. */
@@ -276,7 +278,27 @@ export function createHostRpcHandler(opts: HostRpcOptions): HostRpcHandler {
 
   const cameraFileArg = (p: Params): string => uploadPathParam(p, "filePath", ["camsrc"]);
 
+  let focusRequest = 0;
+  let latestValidFocusRequest = 0;
+  let focusInFlight = Promise.resolve();
   const methods: Record<string, (p: Params) => Promise<Record<string, unknown>>> = {
+    async focusDeviceHub(p) {
+      const focus = opts.focusDeviceHub;
+      if (!focus) fail("Device Hub keyboard focus is disabled");
+      const udid = udidParam(p);
+      const request = ++focusRequest;
+      await requireDevice(udid);
+      latestValidFocusRequest = Math.max(latestValidFocusRequest, request);
+      // Device Hub has one selected device. Let an active handoff settle and
+      // skip obsolete queued selections before sending another Apple event.
+      const handoff = focusInFlight.then(async () => {
+        if (request === latestValidFocusRequest) await focus(udid);
+      });
+      focusInFlight = handoff.catch(() => {});
+      await handoff;
+      return { ok: request === latestValidFocusRequest };
+    },
+
     async toggleAppearance(p) {
       const udid = udidParam(p);
       await requireDevice(udid);

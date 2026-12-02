@@ -31,6 +31,7 @@ declare global {
        * exec token itself is never sent to the page.
        */
       allowExec?: boolean;
+      followDeviceHubKeyboard?: boolean;
       /**
        * Server-pinned stream codec. `"mjpeg"` forces the software JPEG path
        * (for hosts whose hardware can't encode H.264); `"auto"`/undefined lets

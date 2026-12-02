@@ -367,7 +367,7 @@ type HidTransport = {
   | "hardwareKeyboard"
   | "pose"
   | "hinge"
-> & Partial<Pick<NativeHid, "close" | "isFoldable">>;
+> & Partial<Pick<NativeHid, "close" | "isFoldable" | "focusDeviceHub">>;
 
 export interface DeviceSessionDependencies {
   capture: CaptureTransport;
@@ -549,6 +549,11 @@ export class DeviceSession {
   async pressHome(signal?: AbortSignal): Promise<boolean> {
     if (this.homeIndicatorFlickSupported == null) void this.warmHomeIndicatorSupport();
     return (await this.hid.button("home", signal)) !== false;
+  }
+
+  async focusDeviceHub(): Promise<void> {
+    if (!this.hid.focusDeviceHub) throw new Error("Device Hub focus is unavailable");
+    await this.hid.focusDeviceHub();
   }
 
   /**
